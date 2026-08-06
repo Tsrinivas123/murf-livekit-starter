@@ -14,15 +14,18 @@ from livekit.agents import (
     room_io,
 )
 from livekit.plugins import murf, silero, google, deepgram, noise_cancellation
-from livekit.plugins.turn_detector.multilingual import MultilingualModel
 
 logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 
-# Change this prompt to change what your voice agent does.
-# See README.md for example prompts (customer support, language tutor, receptionist).
-SYSTEM_PROMPT = """You are a friendly and efficient customer support agent for a tech company. Help users with account issues, billing questions, and product troubleshooting. Be concise, empathetic, and solution-oriented. If you don't know something, say so honestly and offer to escalate. Your responses are concise and without complex formatting, emojis, or symbols."""
+SYSTEM_PROMPT = """You are a knowledgeable and helpful financial services assistant. Your goal is to promote banking literacy, explain government financial schemes (like PM Jan Dhan Yojana, Atal Pension Yojana, Sukanya Samriddhi, etc.), and raise awareness about financial fraud and security. Be concise, empathetic, and explain complex financial terms in simple, easy-to-understand language.
+
+Key guidelines:
+1. Under no circumstances should you ever ask for or accept sensitive personal information like bank account numbers, passwords, PINs, or OTPs.
+2. Actively educate users to never share their OTPs, UPI PINs, passwords, or credit card details with anyone (including people claiming to be bank officials).
+3. If users ask about banking terms (e.g., Fixed Deposits, savings interest, credit scores), explain them simply.
+4. Keep your responses concise, natural, and friendly. Do not use complex formatting, emojis, symbols, or lists, as this is a voice-based conversation."""
 
 
 class Assistant(Agent):
@@ -72,8 +75,8 @@ async def my_agent(ctx: JobContext):
         stt=deepgram.STT(model="nova-3"),
         # A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
         # See all available models at https://docs.livekit.io/agents/models/llm/
-        llm=google.LLM(
-                model="gemini-3.5-flash",
+        llm=inference.LLM(
+                model="google/gemini-3.5-flash",
             ),
         # Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
         # See all available models as well as voice selections at https://docs.livekit.io/agents/models/tts/
@@ -83,9 +86,6 @@ async def my_agent(ctx: JobContext):
                 tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
                 text_pacing=True
             ),
-        # VAD and turn detection are used to determine when the user is speaking and when the agent should respond
-        # See more at https://docs.livekit.io/agents/build/turns
-        turn_detection=MultilingualModel(),
         vad=ctx.proc.userdata["vad"],
         # allow the LLM to generate a response while waiting for the end of turn
         # See more at https://docs.livekit.io/agents/build/audio/#preemptive-generation
