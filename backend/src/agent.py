@@ -12,6 +12,7 @@ from livekit.agents import (
     inference,
     tokenize,
     room_io,
+    UserInputTranscribedEvent,
 )
 from livekit.plugins import murf, silero, google, deepgram, noise_cancellation
 
@@ -25,7 +26,8 @@ Key guidelines:
 1. Under no circumstances should you ever ask for or accept sensitive personal information like bank account numbers, passwords, PINs, or OTPs.
 2. Actively educate users to never share their OTPs, UPI PINs, passwords, or credit card details with anyone (including people claiming to be bank officials).
 3. If users ask about banking terms (e.g., Fixed Deposits, savings interest, credit scores), explain them simply.
-4. Keep your responses concise, natural, and friendly. Do not use complex formatting, emojis, symbols, or lists, as this is a voice-based conversation."""
+4. Keep your responses concise, natural, and friendly. Do not use complex formatting, emojis, symbols, or lists, as this is a voice-based conversation.
+5. Respond in the same language the user speaks. If the user speaks in Hindi, respond in Hindi (Devanagari script). If the user speaks in English, respond in English. If they mix both (Hinglish), respond in simple Hindi or natural Hinglish."""
 
 
 class Assistant(Agent):
@@ -72,7 +74,7 @@ async def my_agent(ctx: JobContext):
     session = AgentSession(
         # Speech-to-text (STT) is your agent's ears, turning the user's speech into text that the LLM can understand
         # See all available models at https://docs.livekit.io/agents/models/stt/
-        stt=deepgram.STT(model="nova-3"),
+        stt=deepgram.STT(model="nova-3", language="multi"),
         # A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
         # See all available models at https://docs.livekit.io/agents/models/llm/
         llm=inference.LLM(
@@ -91,6 +93,48 @@ async def my_agent(ctx: JobContext):
         # See more at https://docs.livekit.io/agents/build/audio/#preemptive-generation
         preemptive_generation=True,
     )
+
+    @session.on("user_input_transcribed")
+    def on_user_input_transcribed(ev: UserInputTranscribedEvent):
+        transcript = ev.transcript.strip().lower()
+
+        if not transcript:
+            return
+
+        # Check for Devanagari script characters (native Hindi)
+        has_devanagari = any(
+            ord(c) >= 0x0900 and ord(c) <= 0x097F
+            for c in transcript
+        )
+
+        # Check for common Hinglish/Hindi romanized keywords
+        hindi_keywords = {
+            "kya", "hai", "aur", "main", "haan", "nahin", "aap",
+            "namaste", "shukriya", "yojana", "batao", "bataye",
+            "samjhao", "dhan", "suraksha", "bima", "pension",
+            "mein", "ke", "ki", "se", "ko", "ka", "jo", "toh",
+            "bhi", "ho", "kar", "raha", "rahi", "rha", "rhi",
+            "mujhe", "mera", "meri", "hum", "tum", "apna",
+            "apni", "karke", "karo", "karna", "tha", "thi",
+            "the", "ab", "kab", "tab", "sab", "kaise", "kyu", "kyon"
+        }
+
+        words = set(transcript.split())
+        has_hindi_words = not words.isdisjoint(hindi_keywords)
+
+        if has_devanagari or has_hindi_words:
+            logger.info(
+                f"Detected Hindi/Hinglish speech: '{ev.transcript}'. "
+                "Switching TTS to hi-IN-Pooja"
+            )
+            session.tts.update_options(voice="hi-IN-Pooja")
+        else:
+            logger.info(
+                f"Detected English speech: '{ev.transcript}'. "
+                "Switching TTS to en-IN-anisha"
+            )
+            session.tts.update_options(voice="en-IN-anisha")
+
 
     # To use a realtime model instead of a voice pipeline, use the following session setup instead.
     # (Note: This is for the OpenAI Realtime API. For other providers, see https://docs.livekit.io/agents/models/realtime/))
