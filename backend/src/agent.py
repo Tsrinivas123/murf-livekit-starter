@@ -81,16 +81,13 @@ async def my_agent(ctx: JobContext):
                 model="google/gemini-3.5-flash",
             ),
         # Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
-        # See all available models as well as voice selections at https://docs.livekit.io/agents/models/tts/
         tts=murf.TTS(
-                voice="hi-IN-Pooja", 
-                style="Conversation",
-                tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
-                text_pacing=True
-            ),
+            voice="en-IN-anisha",
+            style="Conversation",
+            tokenizer=tokenize.basic.SentenceTokenizer(min_sentence_len=2),
+            text_pacing=True
+        ),
         vad=ctx.proc.userdata["vad"],
-        # allow the LLM to generate a response while waiting for the end of turn
-        # See more at https://docs.livekit.io/agents/build/audio/#preemptive-generation
         preemptive_generation=True,
     )
 
@@ -172,6 +169,12 @@ async def my_agent(ctx: JobContext):
 
     # Join the room and connect to the user
     await ctx.connect()
+
+    # Introduce PaisaMitra automatically at the start of the call
+    await session.say(
+        "नमस्ते! मैं PaisaMitra हूँ, आपका AI Finance Assistant। मैं आपको बजट बनाने, बचत करने, निवेश को समझने और अपने financial goals plan करने में मदद कर सकता हूँ। आज आप किस financial goal के बारे में बात करना चाहेंगे?",
+        allow_interruptions=True
+    )
 
 
 if __name__ == "__main__":
