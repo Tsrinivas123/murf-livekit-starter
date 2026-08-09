@@ -78,14 +78,9 @@ export default async function RootLayout({ children }: RootLayoutProps) {
               href="https://livekit.io"
               className="scale-100 transition-transform duration-300 hover:scale-110"
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={logo} alt={`${companyName} Logo`} className="block size-6 dark:hidden" />
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={logoDark ?? logo}
-                alt={`${companyName} Logo`}
-                className="hidden size-6 dark:block"
-              />
+              <span className="text-white font-extrabold text-xs tracking-widest uppercase bg-white/5 border border-white/10 px-3 py-1.5 rounded-full backdrop-blur-md">
+                MURF AI
+              </span>
             </a>
             <span className="text-foreground font-mono text-xs font-bold tracking-wider uppercase">
               Built with{' '}

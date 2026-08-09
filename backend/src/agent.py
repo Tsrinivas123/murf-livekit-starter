@@ -117,6 +117,18 @@ class Assistant(Agent):
             language_preference=language_preference,
             facts=facts
         )
+        # Update agent participant metadata so frontend gets the update reactively
+        try:
+            import json
+            import time
+            updated_record = db.lookup_user(user_id)
+            if updated_record:
+                updated_record["saved_at"] = time.time()
+                await context.session.room_io.room.local_participant.set_metadata(json.dumps(updated_record))
+                logger.info(f"Updated agent metadata after save_caller_info for user: {user_id}")
+        except Exception as e:
+            logger.error(f"Failed to update agent metadata on save: {e}")
+            
         return {"status": "success", "message": f"Caller details successfully saved for {user_id}."}
 
 
@@ -243,6 +255,13 @@ async def my_agent(ctx: JobContext):
     
     if user_id != "unknown_user":
         user_record = db.lookup_user(user_id)
+        if user_record:
+            try:
+                import json
+                await ctx.room.local_participant.set_metadata(json.dumps(user_record))
+                logger.info(f"Successfully set agent metadata for user: {user_id}")
+            except Exception as e:
+                logger.error(f"Failed to set agent metadata: {e}")
 
     # Build system instructions
     instructions = SYSTEM_PROMPT
