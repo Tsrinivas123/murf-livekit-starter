@@ -28,9 +28,30 @@ interface AppProps {
 
 export function App({ appConfig }: AppProps) {
   const tokenSource = useMemo(() => {
-    return typeof process.env.NEXT_PUBLIC_CONN_DETAILS_ENDPOINT === 'string'
-      ? getSandboxTokenSource(appConfig)
-      : TokenSource.endpoint('/api/token');
+    if (typeof process.env.NEXT_PUBLIC_CONN_DETAILS_ENDPOINT === 'string') {
+      return getSandboxTokenSource(appConfig);
+    }
+    return TokenSource.custom(async () => {
+      let userId = '';
+      if (typeof window !== 'undefined') {
+        userId = localStorage.getItem('voice_assistant_user_id') || '';
+        if (!userId) {
+          userId = `user_${Math.random().toString(36).substring(2, 11)}`;
+          localStorage.setItem('voice_assistant_user_id', userId);
+        }
+      }
+      const res = await fetch('/api/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ userId }),
+      });
+      if (!res.ok) {
+        throw new Error('Failed to fetch connection details');
+      }
+      return await res.json();
+    });
   }, [appConfig]);
 
   const session = useSession(
