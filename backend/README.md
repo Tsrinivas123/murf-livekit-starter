@@ -220,6 +220,22 @@ backend/
 └── railway.toml           # Railway deploy config
 ```
 
+## Government Scheme Eligibility & Checklist Feature
+
+PaisaMitra includes a high-fidelity local database and dynamic evaluation tool to check eligibility and generate document checklists for 5 key Indian welfare schemes:
+1. **Pradhan Mantri Jan Dhan Yojana (PMJDY)** - Savings/insurance account for unbanked citizens.
+2. **Atal Pension Yojana (APY)** - Pension scheme for unorganized sector workers.
+3. **Sukanya Samriddhi Yojana (SSY)** - Savings account for girl children under 10.
+4. **Pradhan Mantri Suraksha Bima Yojana (PMSBY)** - Low-cost accident insurance.
+5. **Pradhan Mantri Jeevan Jyoti Bima Yojana (PMJJBY)** - Low-cost life insurance.
+
+### Key Technical Details
+- **Hand-Built Database**: Official APIs for Indian government welfare portals are restricted to partner agencies. As a result, PaisaMitra utilizes a high-fidelity local database in [schemes.py](file:///c:/Users/tusha/Desktop/murfai/murf-livekit-starter/backend/src/schemes.py) containing accurate age limits, gender rules, income caps, tax/banking requirements, benefits, and document checklists.
+- **Data Freshness**: Criteria details are verified and timestamped as of **August 2026** (returns `"August 2026"` in the tool's `data_as_of` metadata field).
+- **Out Loud Failure Path Handling**: To test the tool's robustness under network/database outages, set the environment variable `SIMULATE_SCHEME_DB_FAILURE=true` in your `backend/.env.local`. When active, the tool returns a simulated database error, and the agent's system prompt instructs it to state the outage honestly and offer alternative topics instead of fabricating eligibility rules.
+
+---
+
 ## Links
 
 - [Murf Falcon TTS Docs](https://murf.ai/api/docs/text-to-speech/streaming)

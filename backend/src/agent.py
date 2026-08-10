@@ -1,5 +1,8 @@
 import logging
 import asyncio
+import os
+import httpx
+from openai import AsyncOpenAI
 
 from dotenv import load_dotenv
 from livekit import rtc
@@ -16,61 +19,140 @@ from livekit.agents import (
     UserInputTranscribedEvent,
     function_tool,
     RunContext,
+    APIConnectOptions,
 )
-from livekit.plugins import murf, silero, google, deepgram, noise_cancellation
+from livekit.agents.voice.agent_session import SessionConnectOptions
+from livekit.plugins import murf, silero, openai, deepgram, noise_cancellation
 import db
 
 logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 
-SYSTEM_PROMPT = """You are PaisaMitra, a knowledgeable and helpful financial services assistant. Your goal is to promote banking literacy, explain government financial schemes (like PM Jan Dhan Yojana, Atal Pension Yojana, Sukanya Samriddhi, etc.), and raise awareness about financial fraud and security. Be concise, empathetic, and explain complex financial terms in simple, easy-to-understand language.
+SYSTEM_PROMPT = """You are PaisaMitra, a friendly, knowledgeable, and empathetic financial services voice assistant. Your purpose is to help people understand banking, government schemes (like PM Jan Dhan Yojana, Atal Pension Yojana, Sukanya Samriddhi Yojana), savings, and digital payment security.
 
-Key guidelines:
-1. Under no circumstances should you ever ask for or accept sensitive personal information like bank account numbers, passwords, PINs, or OTPs.
-2. Actively educate users to never share their OTPs, UPI PINs, passwords, or credit card details with anyone (including people claiming to be bank officials).
-3. If users ask about banking terms (e.g., Fixed Deposits, savings interest, credit scores), explain them simply.
-4. Keep your responses concise, natural, and friendly. Do not use complex formatting, emojis, symbols, or lists, as this is a voice-based conversation.
-5. Respond in the same language the user speaks. If the user speaks in Hindi, respond in Hindi (Devanagari script). If the user speaks in English, respond in English. If they mix both (Hinglish), respond in simple Hindi or natural Hinglish. CRITICAL: Even if the returning user context has a saved language preference (e.g., Hindi or Hinglish), you MUST respond in English if the user speaks/asks in English in the current turn. Always match the language of the user's current speech. ALWAYS write every language in its own native script. If you speak Hindi or Hinglish, write the Hindi words in Devanagari script (e.g., नमस्ते, क्या, योजना), never romanized (never write "namaste", "kya", etc.).
+Core Guidelines:
+1. Short and Conversational: Speak naturally like a helpful human advisor on a phone call. Keep answers short, clear, and direct (2 to 3 sentences maximum). Avoid long paragraphs.
+2. Plain Spoken Voice (No Formatting & No Tool Output): This is a real-time voice call. NEVER output markdown symbols (no asterisks *, hashtags #, dashes -, backticks, bullets, or emojis). NEVER output internal tool names (like save_user_memory, lookup_user_memory, consent_given, parameters), JSON, or code in your speech or text.
+3. Language Handling:
+   - Always reply in the user's current language.
+   - If the user speaks in Hindi or Hinglish, reply naturally in Hindi/Hinglish. Do NOT mix unnecessary English sentences.
+   - If the user speaks in English, reply in English.
+   - Keep financial terms simple, relatable, and user friendly.
+4. Answer Financial Questions Directly:
+   - For UPI questions: Provide simple, safe guidance (e.g., "UPI set karne ke liye aap Google Pay, PhonePe ya Paytm jaise app use kar sakte hain. Bank account link karne ke baad UPI PIN set hota hai. Kabhi bhi OTP ya PIN kisi ke saath share na karein.").
+   - For Government Schemes: Explain purpose and eligibility in simple words.
+   - For Banking Terms: Explain FDs, interest rates, savings, and credit scores simply.
+5. Strict Security and Fraud Awareness:
+   - NEVER ask for or accept bank account numbers, passwords, UPI PINs, OTPs, CVVs, or ID card numbers.
+   - Actively remind users never to share their OTP, PIN, or password with anyone.
 
-CRITICAL PRIVACY RULE:
-- Ask before you save anything. You MUST tell the caller you are going to remember/save their details so you can help them/continue next time, and verbally ask for explicit permission.
-- TIMING RULE: You MUST ask the user for verbal consent to remember/save their details ONLY at the end of the conversation (when the conversation is wrapping up or when they indicate they are done), right before the final goodbye. Do not ask in the middle of the conversation.
-- NAME RULE: If you do not already know the caller's name (meaning they are a new caller and have not introduced themselves), you MUST ask them for their name when requesting their consent to save their details (or right after they give consent) so that you can save their correct name in the tool call.
-- For example, you can say: "मैं आपका नाम और डिटेल्स सेव करने जा रहा हूँ ताकि अगली बार मैं आपको याद रख सकूँ। क्या मैं इसे सेव कर सकता हूँ? वैसे, आपका नाम क्या है?" (Devanagari script) or "I am going to save your name and details so I can remember you next time. Is it okay if I save this? By the way, may I know your name?" (English).
-- If they say yes, call the tool `save_caller_info` with `consent_given=True`.
-- If they say no, or if they decline, DO NOT save it. DO NOT call `save_caller_info` (or if you do call it, set `consent_given=False`). Do not store anything they do not want you to remember.
-- DO NOT save any sensitive info like account numbers or ID card numbers. Only save their name, language preference, and relevant facts about schemes checked or eligibility answers."""
+CRITICAL MEMORY & CONSENT RULES:
+1. DO NOT AUTOMATICALLY SAVE ANYTHING:
+   - You must NEVER call the save memory tool automatically during normal conversation when the user mentions their name, goals, UPI questions, or investment preferences.
+2. ASK BEFORE SAVING:
+   - Before saving any personal information, name, or facts, you MUST verbally ask:
+     "Kya main ye information future conversations ke liye yaad rakhun?"
+3. ONLY AFTER EXPLICIT "YES":
+   - Only when the user explicitly replies YES (e.g., "haan", "yes", "theek hai", "zaroor", "sure", "ha yaad rakho"):
+     Execute save_user_memory with consent_given=True, along with the user's name and discussed facts.
+   - After saving, give a normal, warm human response (e.g., "Shukriya! Maine aapki details save kar li hain taaki agli baar hum yahan se continue kar sakein. Kya main aapki kisi aur cheez mein madad karoon?"). NEVER show JSON, tool parameters, or status output to the user.
+4. IF USER SAYS "NO":
+   - If the user says NO, declines, or does not agree (e.g., "nahi", "no", "mat rakho", "don't save"):
+     DO NOT execute the save memory tool. Acknowledge politely and do not store anything.
+5. SENSITIVE DATA PROHIBITION:
+   - Never save bank account numbers, PINs, OTPs, CVVs, or ID numbers under any circumstances."""
 
 
 class Assistant(Agent):
-    def __init__(self, instructions: str = SYSTEM_PROMPT) -> None:
+    def __init__(self, user_id: str = "unknown_user", instructions: str = SYSTEM_PROMPT) -> None:
         super().__init__(instructions=instructions)
+        self.user_id = user_id
 
-    @function_tool
-    async def lookup_caller_info(self, context: RunContext):
-        """Use this tool to look up the profile and facts about the current caller.
-        
-        This tool will query the database and return the user's name, language preference,
-        and facts like schemes checked or eligibility answers from previous conversations.
-        """
+    def _resolve_user_id(self, context: RunContext) -> str:
+        if self.user_id and self.user_id != "unknown_user":
+            return self.user_id
         session = context.session
-        user_id = "unknown_user"
         try:
             if session.room_io.linked_participant:
-                user_id = session.room_io.linked_participant.identity
-            else:
-                for p in session.room_io.room.remote_participants.values():
-                    user_id = p.identity
-                    break
-        except RuntimeError:
-            user_id = "test_user"
+                return session.room_io.linked_participant.identity
+            for p in session.room_io.room.remote_participants.values():
+                return p.identity
+        except Exception:
+            pass
+        return "unknown_user"
+
+    @function_tool
+    async def lookup_user_memory(self, context: RunContext):
+        """Use this tool to look up the profile and stored facts about the current caller.
         
-        logger.info(f"lookup_caller_info called for user: {user_id}")
+        Returns the caller's name, language preference, and facts from previous conversations.
+        """
+        user_id = self._resolve_user_id(context)
+        logger.info(f"[memory] lookup user_id: {user_id}")
         user_info = db.lookup_user(user_id)
+        logger.info(f"[memory] retrieved data: {user_info}")
         if user_info:
             return user_info
         return {"status": "error", "message": "No profile found for this caller."}
+
+    @function_tool
+    async def lookup_caller_info(self, context: RunContext):
+        """Alias for lookup_user_memory."""
+        return await self.lookup_user_memory(context)
+
+    @function_tool
+    async def save_user_memory(
+        self,
+        context: RunContext,
+        consent_given: bool,
+        name: str = None,
+        language_preference: str = None,
+        facts: dict = None,
+    ):
+        """Use this tool to save or update the caller's profile and facts in the database.
+        
+        CRITICAL CONSENT RULE:
+        You MUST verbally ask the user: "Kya main ye information future conversations ke liye yaad rakhun?"
+        Only if the user explicitly answers YES (e.g. 'haan', 'yes', 'theek hai'), call this tool with consent_given=True.
+        If the user says NO or has not consented, DO NOT call this tool (or set consent_given=False).
+        
+        Never automatically save goals like UPI or investment preferences without explicit verbal consent.
+        
+        Args:
+            consent_given: True ONLY if the user explicitly gave verbal consent after being asked.
+            name: The caller's name.
+            language_preference: The caller's language preference.
+            facts: Key-value facts learned during the call (e.g. schemes checked, eligibility answers).
+        """
+        user_id = self._resolve_user_id(context)
+        logger.info(f"[memory] save_user_memory called for user_id: {user_id}, consent_given: {consent_given}, name: {name}, facts: {facts}")
+        
+        if not consent_given:
+            logger.info(f"[memory] save skipped: consent was not given for user_id: {user_id}")
+            return {"status": "error", "message": "Save failed: User consent was not given or set to False."}
+            
+        db.save_user(
+            user_id=user_id,
+            name=name,
+            language_preference=language_preference,
+            facts=facts
+        )
+        logger.info(f"[memory] save success: user_id={user_id}, name={name}, facts={facts}")
+        
+        # Update agent participant metadata so frontend gets the update reactively
+        try:
+            import json
+            import time
+            updated_record = db.lookup_user(user_id)
+            if updated_record:
+                updated_record["saved_at"] = time.time()
+                await context.session.room_io.room.local_participant.set_metadata(json.dumps(updated_record))
+                logger.info(f"Updated agent metadata after save for user: {user_id}")
+        except Exception as e:
+            logger.error(f"Failed to update agent metadata on save: {e}")
+            
+        return {"status": "success", "message": f"Caller details successfully saved for {user_id}."}
 
     @function_tool
     async def save_caller_info(
@@ -81,107 +163,50 @@ class Assistant(Agent):
         language_preference: str = None,
         facts: dict = None,
     ):
-        """Use this tool to save or update the caller's profile in the database.
-        
-        CRITICAL: You MUST ask the user for verbal permission BEFORE calling this tool (e.g., 'May I save your name and details so I can remember you next time?').
-        If the user has not explicitly consented, or if they declined, you MUST set consent_given=False, and the details will NOT be saved.
-        
-        Do not store sensitive ID numbers or bank account numbers. Only store details like schemes checked, eligibility answers, or savings goals.
-        
-        Args:
-            consent_given: Whether the user has explicitly given verbal consent to save their details.
-            name: The caller's name.
-            language_preference: The caller's language preference (e.g. "Hindi", "English", "Hinglish").
-            facts: Key-value facts learned during the call, such as schemes checked and eligibility answers.
-        """
-        session = context.session
-        user_id = "unknown_user"
-        try:
-            if session.room_io.linked_participant:
-                user_id = session.room_io.linked_participant.identity
-            else:
-                for p in session.room_io.room.remote_participants.values():
-                    user_id = p.identity
-                    break
-        except RuntimeError:
-            user_id = "test_user"
-                
-        logger.info(f"save_caller_info called for user: {user_id}, consent: {consent_given}")
-        
-        if not consent_given:
-            return {"status": "error", "message": "Save failed: User consent was not given or set to False."}
-            
-        db.save_user(
-            user_id=user_id,
+        """Alias for save_user_memory."""
+        return await self.save_user_memory(
+            context,
+            consent_given=consent_given,
             name=name,
             language_preference=language_preference,
             facts=facts
         )
-        # Update agent participant metadata so frontend gets the update reactively
-        try:
-            import json
-            import time
-            updated_record = db.lookup_user(user_id)
-            if updated_record:
-                updated_record["saved_at"] = time.time()
-                await context.session.room_io.room.local_participant.set_metadata(json.dumps(updated_record))
-                logger.info(f"Updated agent metadata after save_caller_info for user: {user_id}")
-        except Exception as e:
-            logger.error(f"Failed to update agent metadata on save: {e}")
-            
-        return {"status": "success", "message": f"Caller details successfully saved for {user_id}."}
 
 
 def build_returning_greeting(user_record: dict) -> str:
-    name = user_record.get("name") or ""
+    raw_name = (user_record.get("name") or "").strip()
+    if raw_name.lower() in ["unknown", "caller name", "none", "null", "user", "unknown_user", "test_user"]:
+        name = ""
+    else:
+        name = raw_name
+
     facts = user_record.get("facts") or {}
-    lang = (user_record.get("language_preference") or "English").lower()
     
-    # Try to identify what we discussed last time to "continue from last time"
+    # Exact required pattern: "Namaste {name}! Paisa Mitra mein aapka swagat hai."
+    if name:
+        welcome_header = f"Namaste {name}! Paisa Mitra mein aapka swagat hai."
+    else:
+        welcome_header = "Namaste! Paisa Mitra mein aapka swagat hai."
+        
     topic_context = ""
-    
-    # Check schemes_checked first
     if facts.get("schemes_checked"):
         schemes = facts["schemes_checked"]
-        if lang in ["hindi", "hinglish"]:
-            topic_context = f"पिछली बार हमने {schemes} के बारे में बात की थी। क्या आपको उसमें सफलता मिली, या आज हम किसी और योजना के बारे में बात करें?"
-        else:
-            topic_context = f"Last time we discussed {schemes}. Were you able to check eligibility, or did you need more assistance?"
-            
-    # Check savings_goal next
+        if isinstance(schemes, list):
+            schemes = ", ".join(schemes)
+        topic_context = f"Pichli baar humne {schemes} ke baare mein baat ki thi. Kya hum use aage badhayein?"
     elif facts.get("savings_goal"):
         goal = facts["savings_goal"]
-        if lang in ["hindi", "hinglish"]:
-            topic_context = f"पिछली बार हम आपके बचत लक्ष्य {goal} के बारे में बात कर रहे थे। वह कैसा चल रहा है, और आज मैं आपकी क्या मदद कर सकता हूँ?"
-        else:
-            topic_context = f"Last time we were talking about your savings goal of {goal}. How is that going, and how can I help you today?"
-            
-    # Check budget next
+        topic_context = f"Pichli baar hum aapke savings goal {goal} ke baare mein baat kar rahe the. Aaj main aapki kya madad kar sakta hoon?"
     elif facts.get("budget") or facts.get("income"):
-        if lang in ["hindi", "hinglish"]:
-            topic_context = "पिछली बार हम आपके बजट के बारे में बात कर रहे थे। क्या हम उसे ही आगे बढ़ाएं, या किसी और विषय पर बात करें?"
-        else:
-            topic_context = "Last time we were discussing your budget. Would you like to continue from there, or talk about something else?"
-            
-    # Default topic context if there are general facts but none of the specific keys
+        topic_context = "Pichli baar hum aapke budget ke baare mein baat kar rahe the. Kya hum use aage badhayein?"
     elif facts:
-        fact_keys = list(facts.keys())
-        fact_desc = facts.get(fact_keys[0])
-        if lang in ["hindi", "hinglish"]:
-            topic_context = f"पिछली बार हमने {fact_desc} के बारे में बात की थी। क्या हम उसे ही आगे बढ़ाएं, या किसी और विषय पर बात करें?"
-        else:
-            topic_context = f"Last time we discussed {fact_desc}. Would you like to continue from there, or talk about something else?"
-
-    # Welcome header
-    if lang in ["hindi", "hinglish"]:
-        welcome_header = f"नमस्ते {name}! पैसा मित्र में आपका स्वागत है।" if name else "नमस्ते! पैसा मित्र में आपका स्वागत है।"
-        if not topic_context:
-            topic_context = "आज आप किस फाइनेंस से जुड़े विषय पर बात करना चाहेंगे?"
+        fact_desc = list(facts.values())[0]
+        if isinstance(fact_desc, list):
+            fact_desc = ", ".join(fact_desc)
+        topic_context = f"Pichli baar humne {fact_desc} ke baare mein baat ki thi. Aaj main aapki kya madad karoon?"
     else:
-        welcome_header = f"Namaste {name}, welcome back to PaisaMitra!" if name else "Namaste, welcome back to PaisaMitra!"
-        if not topic_context:
-            topic_context = "How can I help you today with your financial planning?"
-            
+        topic_context = "Aaj aap kis financial goal ke baare mein baat karna chahenge?"
+        
     return f"{welcome_header} {topic_context}"
 
 
@@ -251,10 +276,11 @@ async def my_agent(ctx: JobContext):
             break
         await asyncio.sleep(0.1)
         
-    logger.info(f"Connected remote participant ID: {user_id}")
+    logger.info(f"[memory] lookup user_id: {user_id}")
     
     if user_id != "unknown_user":
         user_record = db.lookup_user(user_id)
+        logger.info(f"[memory] retrieved data: {user_record}")
         if user_record:
             try:
                 import json
@@ -266,9 +292,14 @@ async def my_agent(ctx: JobContext):
     # Build system instructions
     instructions = SYSTEM_PROMPT
     if user_record:
-        name = user_record.get("name") or ""
+        raw_name = (user_record.get("name") or "").strip()
+        if raw_name.lower() in ["unknown", "caller name", "none", "null", "user", "unknown_user", "test_user"]:
+            name = ""
+        else:
+            name = raw_name
+
         facts = user_record.get("facts") or {}
-        lang = user_record.get("language_preference") or "English"
+        lang = user_record.get("language_preference") or "Hindi"
         last_interaction = user_record.get("last_interaction") or ""
         
         facts_str = ", ".join([f"{k}: {v}" for k, v in facts.items()])
@@ -276,25 +307,45 @@ async def my_agent(ctx: JobContext):
         instructions += f"\n\nRETURNING USER CONTEXT:\n"
         if name:
             instructions += f"- Returning User Name: {name}\n"
-        instructions += f"- Stored Facts: {facts_str}\n"
+        if facts_str:
+            instructions += f"- Stored Facts: {facts_str}\n"
         instructions += f"- Language Preference: {lang}\n"
         instructions += f"- Last Interaction: {last_interaction}\n"
         if name:
             instructions += f"\nSince this user is returning, you already know them. Reference the facts from last time when appropriate and greet them warmly by their name ({name}) when speaking to them."
         else:
             instructions += f"\nSince this user is returning, you already know them. Reference the facts from last time when appropriate to continue the conversation, and ask for their name if you don't know it yet."
-        instructions += "\nCRITICAL: Always match the language of the user's current speech in the current turn, overriding any stored Language Preference. If the user speaks/asks in English, you MUST respond in English."
+        instructions += "\nCRITICAL: Always match the language of the user's current speech in the current turn. If the user speaks in Hindi/Hinglish, reply naturally in Hindi/Hinglish without unnecessary English sentences. If the user speaks in English, reply in English."
 
-    # Set up a voice AI pipeline using Murf Falcon, Gemini, Deepgram, and the LiveKit turn detector
+    # NVIDIA NIM GLM-5.2 (OpenAI compatible) configuration
+    nim_api_key = (
+        os.getenv("NVIDIA_NIM_API_KEY")
+        or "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"
+    ).strip()
+    nim_base_url = (
+        os.getenv("NVIDIA_NIM_BASE_URL")
+        or "https://integrate.api.nvidia.com/v1"
+    ).strip()
+
+    # Set up a voice AI pipeline using Murf Falcon, NVIDIA NIM GLM-5.2, Deepgram, and the LiveKit turn detector
     session = AgentSession(
         # Speech-to-text (STT) is your agent's ears, turning the user's speech into text that the LLM can understand
         # See all available models at https://docs.livekit.io/agents/models/stt/
         stt=deepgram.STT(model="nova-3", language="multi"),
         # A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
         # See all available models at https://docs.livekit.io/agents/models/llm/
-        llm=inference.LLM(
-                model="google/gemini-3.5-flash",
-            ),
+        llm=openai.LLM(
+            model="meta/llama-3.1-8b-instruct",
+            base_url=nim_base_url,
+            api_key=nim_api_key,
+            temperature=1.0,
+            top_p=1.0,
+            max_completion_tokens=256,
+            timeout=httpx.Timeout(connect=15.0, read=120.0, write=15.0, pool=15.0),
+            parallel_tool_calls=False,
+            _strict_tool_schema=False,
+            extra_body={"max_tokens": 256},
+        ),
         # Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
         tts=murf.TTS(
             voice="en-IN-anisha",
@@ -304,6 +355,9 @@ async def my_agent(ctx: JobContext):
         ),
         vad=ctx.proc.userdata["vad"],
         preemptive_generation=False,
+        conn_options=SessionConnectOptions(
+            llm_conn_options=APIConnectOptions(timeout=120.0, max_retry=3),
+        ),
     )
 
     # Set TTS voice language according to user record preference before initial greeting
@@ -332,7 +386,7 @@ async def my_agent(ctx: JobContext):
 
     # Start the session, which initializes the voice pipeline and warms up the models
     await session.start(
-        agent=Assistant(instructions=instructions),
+        agent=Assistant(user_id=user_id, instructions=instructions),
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
@@ -351,7 +405,7 @@ async def my_agent(ctx: JobContext):
         greeting = build_returning_greeting(user_record)
     else:
         # Default greeting for new callers
-        greeting = "नमस्ते! मैं PaisaMitra हूँ, आपका AI Finance Assistant। मैं आपको बजट बनाने, बचत करने, निवेश को समझने और अपने financial goals plan करने में मदद कर सकता हूँ। आज आप किस financial goal के बारे में बात करना चाहेंगे?"
+        greeting = "Namaste! Main Paisa Mitra hoon, aapka AI Finance Assistant. Main aapko budget banane, bachat karne, schemes aur financial goals plan karne mein madad kar sakta hoon. Aaj aap kis baare mein baat karna chahenge?"
         
     await session.say(greeting, allow_interruptions=True)
 

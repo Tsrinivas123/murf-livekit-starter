@@ -11,6 +11,8 @@ import {
 } from '@/components/ai-elements/conversation';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 
+import { sanitizeTranscriptMessage } from '@/components/app/view-controller';
+
 /**
  * Props for the AgentChatTranscript component.
  */
@@ -54,21 +56,26 @@ export function AgentChatTranscript({
   return (
     <Conversation className={className} {...props}>
       <ConversationContent>
-        {messages.map((receivedMessage) => {
-          const { id, timestamp, from, message } = receivedMessage;
-          const locale = navigator?.language ?? 'en-US';
-          const messageOrigin = from?.isLocal ? 'user' : 'assistant';
-          const time = new Date(timestamp);
-          const title = time.toLocaleTimeString(locale, { timeStyle: 'full' });
+        {messages
+          .map((receivedMessage) => {
+            const cleanMessage = sanitizeTranscriptMessage(receivedMessage.message);
+            if (!cleanMessage) return null;
+            
+            const { id, timestamp, from } = receivedMessage;
+            const locale = navigator?.language ?? 'en-US';
+            const messageOrigin = from?.isLocal ? 'user' : 'assistant';
+            const time = new Date(timestamp);
+            const title = time.toLocaleTimeString(locale, { timeStyle: 'full' });
 
-          return (
-            <Message key={id} title={title} from={messageOrigin}>
-              <MessageContent>
-                <MessageResponse>{message}</MessageResponse>
-              </MessageContent>
-            </Message>
-          );
-        })}
+            return (
+              <Message key={id} title={title} from={messageOrigin}>
+                <MessageContent>
+                  <MessageResponse>{cleanMessage}</MessageResponse>
+                </MessageContent>
+              </Message>
+            );
+          })
+          .filter(Boolean)}
         <AnimatePresence>
           {agentState === 'thinking' && <AgentChatIndicator size="sm" />}
         </AnimatePresence>

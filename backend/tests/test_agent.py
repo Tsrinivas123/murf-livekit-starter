@@ -239,6 +239,3 @@ def test_detect_language():
     assert detect_language("language switch nahi ho raha") == "hindi"
     assert detect_language("aap kya kar rahe ho") == "hindi"
     assert detect_language("iske baare me baat karte hain") == "hindi"
-
-
-

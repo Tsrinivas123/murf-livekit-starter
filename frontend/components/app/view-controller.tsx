@@ -1,13 +1,53 @@
 'use client';
 
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { useSessionContext, useVoiceAssistant, useTrackVolume, useSessionMessages, useLocalParticipant, useAgent } from '@livekit/components-react';
+import { useSessionContext, useVoiceAssistant, useTrackVolume, useSessionMessages, useLocalParticipant } from '@livekit/components-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { MicOff, Brain, Sparkles, History } from 'lucide-react';
 import { AgentControlBar } from '@/components/agents-ui/agent-control-bar';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/shadcn/utils';
 import type { AppConfig } from '@/app-config';
+
+// Sanitizer to hide internal tool messages, JSON data, and function calls from user transcript
+export function sanitizeTranscriptMessage(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Hide JSON structures
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    return null;
+  }
+
+  // Internal keywords that indicate tool calls, parameters, or function payloads
+  const internalKeywords = [
+    'save_user_memory',
+    'lookup_user_memory',
+    'save_caller_info',
+    'lookup_caller_info',
+    'consent_given',
+    'tool_call',
+    'function_call',
+    'tool_calls',
+    'parameters',
+    'caller details successfully saved',
+    'no profile found for this caller',
+    'save failed:',
+  ];
+
+  const lower = trimmed.toLowerCase();
+  for (const kw of internalKeywords) {
+    if (lower.includes(kw)) {
+      return null;
+    }
+  }
+
+  return trimmed;
+}
 
 // Premium Finance-Themed Logo/Avatar (for READY and ENDED states)
 function FinanceAvatar({ pulsing }: { pulsing: boolean }) {
@@ -128,7 +168,7 @@ interface ViewControllerProps {
 export function ViewController({ appConfig }: ViewControllerProps) {
   const session = useSessionContext();
   const { isConnected, start, end, connectionState, local: { microphoneTrack } } = session;
-  const { state: agentVoiceState, audioTrack: agentAudioTrack } = useVoiceAssistant();
+  const { state: agentVoiceState, audioTrack: agentAudioTrack, agent } = useVoiceAssistant();
   const { isMicrophoneEnabled } = useLocalParticipant();
 
   const [callEnded, setCallEnded] = useState(false);
@@ -137,7 +177,6 @@ export function ViewController({ appConfig }: ViewControllerProps) {
   const wasConnected = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const { agent } = useAgent();
   const [showSummary, setShowSummary] = useState(false);
   const [showSavedNotification, setShowSavedNotification] = useState(false);
   const lastSavedAtRef = useRef<number | null>(null);
@@ -658,25 +697,29 @@ export function ViewController({ appConfig }: ViewControllerProps) {
                       </p>
                     )
                   ) : (
-                    messages.map((msg) => {
-                      const isUser = msg.from?.isLocal === true;
-                      return (
-                        <div 
-                          key={msg.id}
-                          className={cn(
-                            "flex flex-col max-w-[85%] rounded-2xl px-4 py-2.5 text-xs md:text-sm leading-relaxed shadow-sm",
-                            isUser 
-                              ? "bg-emerald-500/10 border border-emerald-500/15 text-emerald-300 self-end rounded-tr-none" 
-                              : "bg-white/5 border border-white/5 text-slate-200 self-start rounded-tl-none"
-                          )}
-                        >
-                          <span className="text-[9px] md:text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-1">
-                            {isUser ? "You" : "Paisa Mitra"}
-                          </span>
-                          <span className="whitespace-pre-wrap">{msg.message}</span>
-                        </div>
-                      );
-                    })
+                    messages
+                      .map((msg) => {
+                        const cleanText = sanitizeTranscriptMessage(msg.message);
+                        if (!cleanText) return null;
+                        const isUser = msg.from?.isLocal === true;
+                        return (
+                          <div 
+                            key={msg.id}
+                            className={cn(
+                              "flex flex-col max-w-[85%] rounded-2xl px-4 py-2.5 text-xs md:text-sm leading-relaxed shadow-sm",
+                              isUser 
+                                ? "bg-emerald-500/10 border border-emerald-500/15 text-emerald-300 self-end rounded-tr-none" 
+                                : "bg-white/5 border border-white/5 text-slate-200 self-start rounded-tl-none"
+                            )}
+                          >
+                            <span className="text-[9px] md:text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-1">
+                              {isUser ? "You" : "Paisa Mitra"}
+                            </span>
+                            <span className="whitespace-pre-wrap">{cleanText}</span>
+                          </div>
+                        );
+                      })
+                      .filter(Boolean)
                   )}
                 </div>
               </motion.div>
